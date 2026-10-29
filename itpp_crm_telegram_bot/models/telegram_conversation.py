@@ -46,16 +46,19 @@ class TelegramConversation(models.Model):
             }
         )
         inbox.conversation_id = self
-        if self.lead_id:
-            self._post_incoming(inbox)
-            return
         text = message.get("text", "")
         if self._is_start(text):
             # Repeated /start never extends the collection deadline.
             self.bot_id._queue_text(
                 self.chat_id, self.bot_id["welcome_" + self.language]
             )
-            inbox.bundled = True
+            if self.lead_id:
+                self._post_incoming(inbox)
+            else:
+                inbox.bundled = True
+            return
+        if self.lead_id:
+            self._post_incoming(inbox)
             return
         if not self.deadline:
             self.deadline = inbox.create_date + timedelta(

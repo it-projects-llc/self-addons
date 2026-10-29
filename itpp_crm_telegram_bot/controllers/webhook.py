@@ -47,5 +47,7 @@ class TelegramWebhook(http.Controller):
         message = payload.get("message")
         if message is not None and not isinstance(message, dict):
             return Response("Invalid message", status=400)
-        request.env["crm.telegram.inbox"].sudo()._accept(bot, payload)
+        inbox = request.env["crm.telegram.inbox"].sudo()
+        inbox._accept(bot, payload)
+        inbox._process_start(bot, payload)
         return Response("OK", status=200)

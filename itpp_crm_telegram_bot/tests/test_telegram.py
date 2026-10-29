@@ -135,7 +135,7 @@ class TestTelegramBot(TransactionCase):
         self.receive("/start")
         self.assertEqual(conversation.lead_id, lead)
         self.assertEqual(
-            self.Outbox.search_count([("bot_id", "=", self.bot.id)]), count
+            self.Outbox.search_count([("bot_id", "=", self.bot.id)]), count + 1
         )
         self.assertIn("follow up", "".join(lead.message_ids.mapped("body")))
 
@@ -417,3 +417,90 @@ class TestTelegramBot(TransactionCase):
         conversation._create_lead()
         self.assertNotEqual(conversation.partner_id, other_partner)
         self.assertEqual(conversation.partner_id.company_id, self.bot.company_id)
+
+    def test_immediate_start_preserves_earlier_chat_messages(self):
+        self.receive("/start")
+        previous = self.update("Earlier enquiry")
+        self.Inbox._accept(self.bot, previous)
+        start = self.update("/start")
+        self.Inbox._accept(self.bot, start)
+        with patch.object(type(self.bot), "_api", return_value={}):
+            self.Inbox._process_start(self.bot, start)
+        earlier = self.Inbox.search(
+            [("bot_id", "=", self.bot.id), ("update_id", "=", previous["update_id"])]
+        )
+        self.assertTrue(earlier.processed)
+        self.assertTrue(earlier.conversation_id.deadline)
+        self.assertFalse(earlier.bundled)
+
+    def test_immediate_start_does_not_deliver_other_chats(self):
+        other = self.Outbox.create(
+            {
+                "bot_id": self.bot.id,
+                "chat_id": "other",
+                "method": "sendMessage",
+                "text": "Queued",
+            }
+        )
+        start = self.update("/start")
+        self.Inbox._accept(self.bot, start)
+        with patch.object(type(self.bot), "_api", return_value={}) as send:
+            self.Inbox._process_start(self.bot, start)
+        self.assertEqual(send.call_count, 1)
+        self.assertFalse(other.sent)
+
+    def test_immediate_start_after_lead_creation_repeats_welcome(self):
+        conversation = self.start_collecting()
+        self.expire(conversation)
+        conversation._create_lead()
+        with patch.object(type(self.bot), "_api", return_value={}):
+            self.Outbox._deliver()
+        start = self.update("/start")
+        self.Inbox._accept(self.bot, start)
+        with patch.object(type(self.bot), "_api", return_value={}) as send:
+            self.Inbox._process_start(self.bot, start)
+        self.assertEqual(send.call_count, 1)
+        self.assertIn("Hello", send.call_args.args[1]["text"])
+        self.assertEqual(
+            len(
+                conversation.lead_id.message_ids.filtered(
+                    lambda msg: "/start" in msg.body
+                )
+            ),
+            1,
+        )
+
+    def test_returning_user_gets_updated_welcome_without_new_lead_or_thanks(self):
+        conversation = self.start_collecting()
+        self.expire(conversation)
+        conversation._create_lead()
+        lead = conversation.lead_id
+        deadline = conversation.deadline
+        with patch.object(type(self.bot), "_api", return_value={}):
+            self.Outbox._deliver()
+        self.bot.welcome_en = "<p>Updated English welcome</p>"
+        self.bot.welcome_ru = "<p>Обновлённое приветствие</p>"
+        for language, expected in [
+            ("en", "Updated English welcome"),
+            ("kk-KZ", "Обновлённое приветствие"),
+        ]:
+            update = self.update("/start@test_bot campaign", language=language)
+            self.Inbox._accept(self.bot, update)
+            with patch.object(type(self.bot), "_api", return_value={}) as send:
+                self.Inbox._process_start(self.bot, update)
+                self.Inbox._process_start(self.bot, update)
+            self.assertEqual(send.call_count, 1)
+            self.assertIn(expected, send.call_args.args[1]["text"])
+        self.receive("Another question")
+        self.assertEqual(conversation.lead_id, lead)
+        self.assertEqual(conversation.deadline, deadline)
+        self.assertEqual(
+            self.env["crm.lead"].search_count([("team_id", "=", self.team.id)]), 1
+        )
+        self.assertEqual(
+            self.Outbox.search_count(
+                [("bot_id", "=", self.bot.id), ("text", "ilike", "Thank you")]
+            ),
+            1,
+        )
+        self.assertIn("Another question", "".join(lead.message_ids.mapped("body")))

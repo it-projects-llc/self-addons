@@ -1,6 +1,9 @@
 import json
+from unittest.mock import patch
 
 from odoo.tests import HttpCase, tagged
+
+from ..models.telegram_bot import TelegramAPIError
 
 
 @tagged("post_install", "-at_install")
@@ -71,3 +74,74 @@ class TestTelegramWebhook(HttpCase):
         self.assertEqual(response.json()["jsonrpc"], "2.0")
         self.assertEqual(response.json()["id"], 9)
         self.assertIn("server_version", response.json()["result"])
+
+    def start_payload(self, update_id=100):
+        return json.dumps(
+            {
+                "update_id": update_id,
+                "message": {
+                    "message_id": update_id,
+                    "text": "/start",
+                    "date": 1700000000,
+                    "chat": {"id": 987654321, "type": "private"},
+                    "from": {
+                        "id": 987654321,
+                        "first_name": "Visitor",
+                        "language_code": "ru",
+                    },
+                },
+            }
+        )
+
+    def test_start_sends_welcome_before_webhook_returns(self):
+        with patch.object(type(self.bot), "_api", return_value={}) as send:
+            self.assertEqual(self.post(self.start_payload()).status_code, 200)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[0], "sendMessage")
+            self.assertIn("Здравствуйте", send.call_args.args[1]["text"])
+            self.assertEqual(send.call_args.args[1]["chat_id"], "987654321")
+            self.assertEqual(self.post(self.start_payload()).status_code, 200)
+            self.assertEqual(send.call_count, 1)
+        inbox = self.env["crm.telegram.inbox"].search([("bot_id", "=", self.bot.id)])
+        self.assertTrue(inbox.processed)
+        self.assertFalse(inbox.conversation_id.deadline)
+        self.assertTrue(
+            self.env["crm.telegram.outbox"].search([("bot_id", "=", self.bot.id)]).sent
+        )
+
+    def test_failed_immediate_welcome_stays_queued_for_retry(self):
+        with patch.object(
+            type(self.bot), "_api", side_effect=TelegramAPIError("Offline")
+        ):
+            self.assertEqual(self.post(self.start_payload()).status_code, 200)
+        outgoing = self.env["crm.telegram.outbox"].search(
+            [("bot_id", "=", self.bot.id)]
+        )
+        self.assertEqual(len(outgoing), 1)
+        self.assertFalse(outgoing.sent)
+        self.assertEqual(outgoing.attempts, 1)
+        outgoing.next_attempt = False
+        with patch.object(type(self.bot), "_api", return_value={}):
+            self.env["crm.telegram.inbox"]._cron_process()
+        self.assertTrue(outgoing.sent)
+        self.assertEqual(
+            self.env["crm.telegram.outbox"].search_count(
+                [("bot_id", "=", self.bot.id)]
+            ),
+            1,
+        )
+
+    def test_start_processing_error_preserves_accepted_update(self):
+        with patch.object(
+            type(self.env["crm.telegram.inbox"]),
+            "_process",
+            side_effect=ValueError("Temporary"),
+        ):
+            self.assertEqual(self.post(self.start_payload()).status_code, 200)
+        inbox = self.env["crm.telegram.inbox"].search([("bot_id", "=", self.bot.id)])
+        self.assertEqual(len(inbox), 1)
+        self.assertFalse(inbox.processed)
+        with patch.object(type(self.bot), "_api", return_value={}) as send:
+            self.env["crm.telegram.inbox"]._cron_process()
+        self.assertTrue(inbox.processed)
+        self.assertEqual(send.call_count, 1)

@@ -30,7 +30,7 @@
                         <field name="webhook_url" widget="url" groups="base.group_system"/>
                         <field name="webhook_secret" password="True" groups="base.group_system"/>
                     </group>
-                    <div class="alert alert-info">The scheduler runs every minute. Public chatter messages are relayed to Telegram; internal notes remain private. Telegram-supported formatting is preserved; unsupported rich text formatting is removed.</div>
+                    <div class="alert alert-info">Welcome messages are sent immediately. The scheduler runs every minute for lead creation, chatter replies and retries. Public chatter messages are relayed to Telegram; internal notes remain private. Telegram-supported formatting is preserved; unsupported rich text formatting is removed.</div>
                     <notebook>
                         <page string="Welcome">
                             <group>

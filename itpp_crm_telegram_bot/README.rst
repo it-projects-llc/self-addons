@@ -39,8 +39,8 @@ Workflow
    ``ru, be, kk, ky, uz, tg, tk, hy, az`` select Russian; everything else selects
    English. Groups, bot senders and updates other than messages are ignored.
 2. Their first subsequent message starts a fixed collection window. Further
-   messages do not extend it. Repeated ``/start`` before lead creation repeats
-   the welcome without starting or extending the timer.
+   messages do not extend it. Every ``/start`` repeats the welcome, including
+   after lead creation, without starting or extending the timer.
 3. When the window ends, the scheduler creates one lead with all collected text,
    captions and supported attachments, and assigns the configured sales team.
    The interval starts at webhook receipt, independent of scheduler delays.
@@ -50,8 +50,9 @@ Workflow
    ``First_name Last_name (TG id 123456789)`` is created.
 5. The thank-you message is queued after successful lead creation. Its language
    uses the most recently received client language. Later messages, including
-   ``/start``, go straight to the same lead's chatter. There is no 24-hour reset
-   and no further welcome or thank-you message for that conversation.
+   ``/start``, go to the same lead's chatter. Each ``/start`` also sends the
+   current welcome text in the client's language. There is no 24-hour reset,
+   no new lead, and no further thank-you message for that conversation.
 6. Public chatter comments and their attachments are queued for Telegram while
    the lead belongs to the bot's configured company and sales team. Internal
    notes and automatic tracking notifications are never sent. Incoming messages
@@ -66,9 +67,13 @@ Delivery and supported media
 ----------------------------
 
 The scheduler runs every minute, so a configured three-minute window normally
-creates the lead and queues the thank-you after three to four minutes. Welcome
-messages and chatter replies also use the scheduler and normally arrive within
-a minute. Busy queues or API failures can add delay.
+creates the lead and queues the thank-you after three to four minutes.
+The welcome response to ``/start`` is processed and sent immediately during the
+webhook request. Earlier queued messages in the same chat are processed first
+to preserve their order. Chatter replies still use the one-minute scheduler.
+If the worker is busy or immediate delivery fails, the saved update/outgoing
+message remains queued for the scheduler to retry. Busy queues or API failures
+can therefore add delay.
 
 Incoming updates are committed before the HTTP webhook responds. Repeated
 Telegram update IDs are ignored. A PostgreSQL transaction lock serializes worker

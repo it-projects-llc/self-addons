@@ -143,6 +143,44 @@ class TelegramInbox(models.Model):
                 raise
         return True
 
+    @api.model
+    def _process_start(self, bot, payload):
+        """Send welcomes during the webhook; retain cron as the retry fallback."""
+        message = payload.get("message") or {}
+        chat = message.get("chat") or {}
+        if chat.get("type") != "private" or not self.env[
+            "crm.telegram.conversation"
+        ]._is_start(message.get("text")):
+            return
+        try:
+            with self.env.cr.savepoint():
+                # Share the cron's lock so concurrent webhooks cannot create a
+                # second conversation or race an outgoing delivery. If busy,
+                # leave the saved update for the scheduler instead of blocking.
+                self.env.cr.execute("SELECT pg_try_advisory_xact_lock(153017301)")
+                if not self.env.cr.fetchone()[0]:
+                    return
+                pending = self.search(
+                    [
+                        ("bot_id", "=", bot.id),
+                        ("processed", "=", False),
+                        ("update_id", "<=", payload["update_id"]),
+                    ]
+                )
+                # Keep earlier messages in this chat in order, without doing
+                # work or making Telegram requests for unrelated chats.
+                for update in pending:
+                    queued = json.loads(update.payload).get("message") or {}
+                    if (queued.get("chat") or {}).get("id") == chat.get("id"):
+                        update._process()
+                self.env["crm.telegram.outbox"]._deliver(
+                    bot_id=bot.id, chat_id=str(chat["id"])
+                )
+        except Exception:
+            # _accept() ran outside this savepoint. The durable incoming update
+            # survives processing failures and will be retried by the cron.
+            return
+
     def _process(self):
         self.ensure_one()
         message = json.loads(self.payload).get("message") or {}
@@ -247,7 +285,7 @@ class TelegramOutbox(models.Model):
     error = fields.Char(readonly=True)
 
     @api.model
-    def _deliver(self):
+    def _deliver(self, bot_id=None, chat_id=None):
         until = time.monotonic() + 40
         for _unused in range(100):
             if time.monotonic() >= until:
@@ -262,6 +300,8 @@ class TelegramOutbox(models.Model):
                   FROM crm_telegram_outbox item
                   JOIN crm_telegram_bot bot ON bot.id = item.bot_id
                  WHERE NOT COALESCE(item.sent, FALSE) AND bot.active
+                   AND (%s IS NULL OR item.bot_id = %s)
+                   AND (%s IS NULL OR item.chat_id = %s)
                    AND (item.next_attempt IS NULL OR item.next_attempt <= %s)
                    AND NOT EXISTS (
                        SELECT 1 FROM crm_telegram_outbox previous
@@ -272,7 +312,7 @@ class TelegramOutbox(models.Model):
                    )
                  ORDER BY item.id LIMIT 1
             """,
-                [fields.Datetime.now()],
+                [bot_id, bot_id, chat_id, chat_id, fields.Datetime.now()],
             )
             row = self.env.cr.fetchone()
             if not row:
