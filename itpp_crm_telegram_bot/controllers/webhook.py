@@ -49,5 +49,5 @@ class TelegramWebhook(http.Controller):
             return Response("Invalid message", status=400)
         inbox = request.env["crm.telegram.inbox"].sudo()
         inbox._accept(bot, payload)
-        inbox._process_start(bot, payload)
+        inbox._process_webhook(bot, payload)
         return Response("OK", status=200)

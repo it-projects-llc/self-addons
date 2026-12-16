@@ -9,8 +9,10 @@ Configuration
 
 * Install ``itpp_crm_telegram_bot`` with its CRM dependency.
 * As an administrator, open **CRM > Configuration > Telegram > Bots**.
-* Create a bot with its BotFather token, company, sales team, collection interval
-  in minutes, and English/Russian welcome and thank-you messages.
+* Create a bot with its BotFather token, company, sales team, stale interval
+  in days and hours, and English/Russian welcome and thank-you messages. The
+  sales team must have **Leads** enabled; pipeline-only teams cannot be
+  selected. Shared teams or teams belonging to the bot's company are available.
 * Set Odoo's ``web.base.url`` to its public HTTPS address. For multiple databases,
   configure ``dbfilter`` so this hostname selects exactly the intended database.
   Configure the reverse proxy and ``proxy_mode`` as appropriate for your server.
@@ -22,7 +24,12 @@ Configuration
   Settings > Technical > Automation > Scheduled Actions.
 
 The Telegram section is administrator-only because it contains credentials and
-raw messages. Salespeople use ordinary CRM leads and chatter. Contacts have a
+raw messages. Salespeople use ordinary CRM leads and chatter. The lead form
+shows the linked **Customer** as a contact selector that opens the contact record;
+**Contact Name** remains Odoo's separate text field. The lead's
+**Extra Info** tab shows a read-only **Telegram Chat ID** from its current
+conversation link; opportunities show it under **Extra Information**. Another
+lead with the same customer remains blank unless it has its own chat link. Contacts have a
 **Telegram ID** field containing the numeric user ID, rather than @username.
 Tokens are stored in the Odoo database; restrict database and backup access.
 
@@ -38,39 +45,55 @@ Workflow
    parameters). The welcome language uses the base client language code:
    ``ru, be, kk, ky, uz, tg, tk, hy, az`` select Russian; everything else selects
    English. Groups, bot senders and updates other than messages are ignored.
-2. Their first subsequent message starts a fixed collection window. Further
-   messages do not extend it. Every ``/start`` repeats the welcome, including
-   after lead creation, without starting or extending the timer.
-3. When the window ends, the scheduler creates one lead with all collected text,
-   captions and supported attachments, and assigns the configured sales team.
-   The interval starts at webhook receipt, independent of scheduler delays.
-4. An existing contact with the same Telegram ID in this company, or a shared
+2. Their first subsequent message immediately creates a lead with that message
+   and its supported attachments, and assigns the configured sales team. Every
+   ``/start`` repeats the welcome, including after lead creation.
+3. An existing contact with the same Telegram ID in this company, or a shared
    contact, is reused (including archived contacts). If several match, the
    oldest is selected. Otherwise a contact named
    ``First_name Last_name (TG id 123456789)`` is created.
-5. The thank-you message is queued after successful lead creation. Its language
-   uses the most recently received client language. Later messages, including
+4. The thank-you message is sent three minutes after the first enquiry message,
+   unless an agent replies publicly from the lead chatter first. An agent reply
+   cancels the pending automatic thank-you. Its language uses the most recently
+   received client language. Later messages, including
    ``/start``, go to the same lead's chatter. Each ``/start`` also sends the
-   current welcome text in the client's language. There is no 24-hour reset,
-   no new lead, and no further thank-you message for that conversation.
-6. Public chatter comments and their attachments are queued for Telegram while
+   current welcome text in the client's language. Set **Time until Telegram
+   lead is stale** on the bot to enable another thank-you after inactivity.
+   Enter full days and additional hours (0–23); for example, 1 day and 2 hours
+   is a 50-hour threshold. When the gap between incoming messages exceeds this
+   duration, the
+   first returning message schedules a thank-you for three minutes later.
+   The scheduler checks every minute. Follow-ups do not move the scheduled
+   time or create a new lead. Set the interval to zero to disable it.
+5. Public chatter comments and their attachments are sent immediately while
    the lead belongs to the bot's configured company and sales team. Internal
    notes and automatic tracking notifications are never sent. Incoming messages
-   appear as the contact and are never echoed back to Telegram.
+   appear as the contact and are never echoed back to Telegram. Email
+   notifications to the linked Telegram contact are suppressed, including when
+   explicitly selected as a recipient, so SMTP failures do not appear as bot
+   delivery errors. Other recipients retain their normal email/inbox notifications.
+   Telegram delivery results and retries are shown under **Telegram > Deliveries**.
 
-A conversation is permanent per bot and user. Leads/contacts linked to a
-conversation cannot be deleted; archive them instead. Multiple bots are
+A chat stays linked to its active lead. When that lead is archived, the next
+incoming message starts a new chat cycle. ``/start`` sends a welcome and waits
+for the enquiry; the next regular message immediately creates a new lead using
+the same contact and sends a new thank-you. Old messages remain on the archived
+lead and are not copied to the new lead. Replies on an archived lead are not
+sent to Telegram. Contacts and leads currently linked to a conversation cannot
+be deleted; archive them instead. Multiple bots are
 supported, including company-specific configuration. Archiving a bot stops its
 webhook and queues locally; it does not unregister the webhook at Telegram.
 
 Delivery and supported media
 ----------------------------
 
-The scheduler runs every minute, so a configured three-minute window normally
-creates the lead and queues the thank-you after three to four minutes.
-The welcome response to ``/start`` is processed and sent immediately during the
-webhook request. Earlier queued messages in the same chat are processed first
-to preserve their order. Chatter replies still use the one-minute scheduler.
+The first enquiry message creates the lead immediately. The initial thank-you
+is scheduled for three minutes later, giving an agent a chance to reply from
+the lead chatter; a public reply cancels the pending automatic message. After a
+lead exists, Telegram messages are posted to its chatter during the webhook request, and
+public chatter replies and attachments are sent to Telegram as they are posted.
+Every ``/start`` still sends the current welcome immediately. Earlier queued
+messages in the same chat are processed first to preserve their order.
 If the worker is busy or immediate delivery fails, the saved update/outgoing
 message remains queued for the scheduler to retry. Busy queues or API failures
 can therefore add delay.
@@ -109,7 +132,7 @@ Run against an Odoo 15 installation with PostgreSQL::
         --test-enable --test-tags=/itpp_crm_telegram_bot --stop-after-init \
         --max-cron-threads=0
 
-The suite covers languages, /start, fixed collection windows, bundled content,
+The suite covers languages, /start, immediate lead creation, live chatter,
 contact reuse/creation, sales teams, permanent conversations, public/private
 chatter, attachments, late messages, update deduplication, retries, rich text,
 configuration constraints, access control and HTTP webhook authentication.

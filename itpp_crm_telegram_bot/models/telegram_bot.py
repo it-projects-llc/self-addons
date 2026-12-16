@@ -29,7 +29,16 @@ class TelegramBot(models.Model):
     company_id = fields.Many2one(
         "res.company", required=True, default=lambda self: self.env.company
     )
-    team_id = fields.Many2one("crm.team", required=True, check_company=True)
+    team_id = fields.Many2one(
+        "crm.team",
+        required=True,
+        check_company=True,
+        domain=(
+            "[('use_leads', '=', True), '|', ('company_id', '=', False), "
+            "('company_id', '=', company_id)]"
+        ),
+        help="Choose a sales team with Leads enabled.",
+    )
     token = fields.Char(required=True, copy=False, groups="base.group_system")
     webhook_key = fields.Char(
         required=True,
@@ -46,7 +55,16 @@ class TelegramBot(models.Model):
     webhook_url = fields.Char(
         compute="_compute_webhook_url", groups="base.group_system"
     )
-    collection_minutes = fields.Integer(required=True, default=3)
+    stale_days = fields.Integer(
+        "Time until Telegram lead is stale",
+        default=0,
+        help="Full days without an incoming Telegram message.",
+    )
+    stale_hours = fields.Integer(
+        "Hours",
+        default=0,
+        help="Additional hours without an incoming Telegram message (0–23).",
+    )
     welcome_en = fields.Html(
         required=True, default="<p>Hello! Please describe your request.</p>"
     )
@@ -66,6 +84,12 @@ class TelegramBot(models.Model):
         ("token_unique", "unique(token)", "This bot token is already configured."),
     ]
 
+    @api.constrains("team_id")
+    def _check_team_uses_leads(self):
+        for bot in self:
+            if bot.team_id and not bot.team_id.use_leads:
+                raise ValidationError(_("Choose a sales team with Leads enabled."))
+
     @api.depends("webhook_key")
     def _compute_webhook_url(self):
         base = self.env["ir.config_parameter"].sudo().get_param("web.base.url", "")
@@ -76,13 +100,20 @@ class TelegramBot(models.Model):
             )
 
     @api.constrains(
-        "collection_minutes", "welcome_en", "welcome_ru", "thanks_en", "thanks_ru"
+        "stale_days",
+        "stale_hours",
+        "welcome_en",
+        "welcome_ru",
+        "thanks_en",
+        "thanks_ru",
     )
     def _check_configuration(self):
         for bot in self:
-            if bot.collection_minutes < 1:
+            if bot.stale_days < 0:
+                raise ValidationError(_("The stale interval cannot be negative."))
+            if not 0 <= bot.stale_hours < 24:
                 raise ValidationError(
-                    _("The collection interval must be at least one minute.")
+                    _("Stale interval hours must be between 0 and 23.")
                 )
             for name in ("welcome_en", "welcome_ru", "thanks_en", "thanks_ru"):
                 if not html2plaintext(bot[name] or "").strip():

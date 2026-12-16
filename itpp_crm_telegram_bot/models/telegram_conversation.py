@@ -23,6 +23,7 @@ class TelegramConversation(models.Model):
         [("en", "English"), ("ru", "Russian")], default="en", required=True
     )
     deadline = fields.Datetime(index=True)
+    stale_thanks_due = fields.Datetime(index=True, copy=False)
     lead_id = fields.Many2one("crm.lead", ondelete="restrict", index=True)
     partner_id = fields.Many2one("res.partner", ondelete="restrict")
     message_ids = fields.One2many("crm.telegram.inbox", "conversation_id")
@@ -37,6 +38,16 @@ class TelegramConversation(models.Model):
 
     def _receive(self, inbox, message):
         self.ensure_one()
+        if self.lead_id and not self.lead_id.active:
+            # The next enquiry after archiving starts a fresh lead cycle.
+            # Keep the contact and bundled history, but stop routing to the old lead.
+            self.write({"lead_id": False, "deadline": False, "stale_thanks_due": False})
+        if (
+            self.lead_id
+            and (self.bot_id.stale_days or self.bot_id.stale_hours)
+            and not self.stale_thanks_due
+        ):
+            self._schedule_stale_thanks(inbox)
         user = message["from"]
         self.write(
             {
@@ -60,18 +71,39 @@ class TelegramConversation(models.Model):
         if self.lead_id:
             self._post_incoming(inbox)
             return
-        if not self.deadline:
-            self.deadline = inbox.create_date + timedelta(
-                minutes=self.bot_id.collection_minutes
-            )
-        elif inbox.create_date >= self.deadline:
-            self._create_lead()
-            self._post_incoming(inbox)
+        # Create the CRM lead on the first enquiry message. It is then already
+        # linked before any later Telegram message arrives, so follow-ups go
+        # straight to chatter instead of being collected into a delayed bundle.
+        self._create_lead(inbox)
 
     @staticmethod
     def _is_start(text):
         command = (text or "").split(maxsplit=1)[0] if (text or "").strip() else ""
         return command.split("@")[0] == "/start"
+
+    def _schedule_stale_thanks(self, inbox):
+        # Look at the saved history before linking the current update.
+        previous = self.env["crm.telegram.inbox"].search(
+            [
+                ("conversation_id", "=", self.id),
+                ("processed", "=", True),
+            ],
+            order="create_date desc, id desc",
+            limit=1,
+        )
+        if previous and (
+            inbox.create_date - previous.create_date
+            > timedelta(days=self.bot_id.stale_days, hours=self.bot_id.stale_hours)
+        ):
+            self.stale_thanks_due = inbox.create_date + timedelta(minutes=3)
+
+    def _queue_stale_thanks(self):
+        self.ensure_one()
+        if self.lead_id.active:
+            self.bot_id._queue_text(
+                self.chat_id, self.bot_id["thanks_" + self.language]
+            )
+        self.stale_thanks_due = False
 
     def _incoming_values(self, inbox):
         message = json.loads(inbox.payload)["message"]
@@ -135,9 +167,9 @@ class TelegramConversation(models.Model):
         )
         inbox.bundled = True
 
-    def _create_lead(self):
+    def _create_lead(self, current_inbox=None):
         self.ensure_one()
-        if self.lead_id or not self.deadline:
+        if self.lead_id:
             return
         bot = self.bot_id
         partner = (
@@ -164,7 +196,7 @@ class TelegramConversation(models.Model):
                 }
             )
         pending = self.message_ids.filtered(
-            lambda item: item.processed and not item.bundled
+            lambda item: (item.processed or item == current_inbox) and not item.bundled
         ).sorted("update_id")
         texts, attachments = [], []
         for inbox in pending:
@@ -199,4 +231,7 @@ class TelegramConversation(models.Model):
             attachments=attachments,
         )
         pending.write({"bundled": True, "error": False})
-        bot._queue_text(self.chat_id, bot["thanks_" + self.language])
+        if current_inbox:
+            # Give an agent a brief chance to respond before the automatic
+            # acknowledgement, even though the lead is created immediately.
+            self.stale_thanks_due = current_inbox.create_date + timedelta(minutes=3)

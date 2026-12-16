@@ -144,13 +144,11 @@ class TelegramInbox(models.Model):
         return True
 
     @api.model
-    def _process_start(self, bot, payload):
-        """Send welcomes during the webhook; retain cron as the retry fallback."""
+    def _process_webhook(self, bot, payload):
+        """Process chat messages immediately; retain cron as the retry fallback."""
         message = payload.get("message") or {}
         chat = message.get("chat") or {}
-        if chat.get("type") != "private" or not self.env[
-            "crm.telegram.conversation"
-        ]._is_start(message.get("text")):
+        if not isinstance(chat, dict) or chat.get("type") != "private":
             return
         try:
             with self.env.cr.savepoint():
@@ -236,32 +234,16 @@ class TelegramInbox(models.Model):
                 # Keep order within a bot; don't expose tokens or personal data in logs.
                 inbox.error = "Processing failed; the update will be retried."
                 failed_bots.add(inbox.bot_id.id)
-        # Never finalise a conversation while an older queued message is unprocessed.
-        busy_bots = (
-            self.search([("processed", "=", False), ("bot_id.active", "=", True)])
-            .mapped("bot_id")
-            .ids
-        )
-        due = self.env["crm.telegram.conversation"].search(
+        stale_due = self.env["crm.telegram.conversation"].search(
             [
-                ("lead_id", "=", False),
-                ("deadline", "<=", fields.Datetime.now()),
+                ("stale_thanks_due", "<=", fields.Datetime.now()),
                 ("bot_id.active", "=", True),
-                ("bot_id", "not in", busy_bots),
             ],
+            order="stale_thanks_due, id",
             limit=100,
         )
-        for conversation in due:
-            try:
-                with self.env.cr.savepoint():
-                    conversation._create_lead()
-            except Exception:
-                # The saved inbox remains intact for retry on the next run.
-                conversation.message_ids.filtered(lambda item: not item.bundled).write(
-                    {
-                        "error": "Lead creation failed; it will be retried.",
-                    }
-                )
+        for conversation in stale_due:
+            conversation._queue_stale_thanks()
         self.env["crm.telegram.outbox"]._deliver()
 
 
@@ -283,6 +265,19 @@ class TelegramOutbox(models.Model):
     attempts = fields.Integer(readonly=True)
     next_attempt = fields.Datetime(index=True)
     error = fields.Char(readonly=True)
+
+    @api.model
+    def _deliver_now(self, bot_id, chat_id):
+        """Attempt this chat now, leaving queued items intact on failure."""
+        try:
+            with self.env.cr.savepoint():
+                self.env.cr.execute("SELECT pg_try_advisory_xact_lock(153017301)")
+                if self.env.cr.fetchone()[0]:
+                    self._deliver(bot_id=bot_id, chat_id=chat_id)
+        except Exception:
+            # Queuing precedes the savepoint, so posting a chatter message
+            # succeeds even if immediate delivery needs a later retry.
+            return
 
     @api.model
     def _deliver(self, bot_id=None, chat_id=None):
