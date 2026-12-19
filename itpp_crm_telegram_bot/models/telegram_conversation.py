@@ -26,7 +26,7 @@ class TelegramConversation(models.Model):
     stale_thanks_due = fields.Datetime(index=True, copy=False)
     lead_id = fields.Many2one("crm.lead", ondelete="restrict", index=True)
     partner_id = fields.Many2one("res.partner", ondelete="restrict")
-    message_ids = fields.One2many("crm.telegram.inbox", "conversation_id")
+    inbox_ids = fields.One2many("crm.telegram.inbox", "conversation_id")
 
     _sql_constraints = [
         (
@@ -195,7 +195,7 @@ class TelegramConversation(models.Model):
                     "company_id": bot.company_id.id,
                 }
             )
-        pending = self.message_ids.filtered(
+        pending = self.inbox_ids.filtered(
             lambda item: (item.processed or item == current_inbox) and not item.bundled
         ).sorted("update_id")
         texts, attachments = [], []

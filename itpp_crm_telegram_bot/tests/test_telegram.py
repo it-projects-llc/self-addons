@@ -600,7 +600,7 @@ class TestTelegramBot(TransactionCase):
         self.expire(conversation)
         conversation._create_lead()
         lead = conversation.lead_id
-        history = conversation.message_ids
+        history = conversation.inbox_ids
         self.env.cr.execute(
             "UPDATE crm_telegram_inbox SET create_date = %s WHERE id IN %s",
             [fields.Datetime.now() - timedelta(hours=51), tuple(history.ids)],
@@ -643,7 +643,7 @@ class TestTelegramBot(TransactionCase):
         conversation = self.start_collecting()
         self.expire(conversation)
         conversation._create_lead()
-        history = conversation.message_ids
+        history = conversation.inbox_ids
         self.env.cr.execute(
             "UPDATE crm_telegram_inbox SET create_date = %s WHERE id IN %s",
             [fields.Datetime.now() - timedelta(days=8), tuple(history.ids)],
@@ -678,7 +678,7 @@ class TestTelegramBot(TransactionCase):
     def test_hours_only_stale_interval_is_enabled(self):
         self.bot.stale_hours = 2
         conversation = self.start_collecting()
-        history = conversation.message_ids
+        history = conversation.inbox_ids
         self.env.cr.execute(
             "UPDATE crm_telegram_inbox SET create_date = %s WHERE id IN %s",
             [fields.Datetime.now() - timedelta(hours=3), tuple(history.ids)],
