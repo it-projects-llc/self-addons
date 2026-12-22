@@ -1,0 +1,27 @@
+<odoo>
+    <record id="crm_lead_form_telegram" model="ir.ui.view">
+        <field name="name">crm.lead.form.telegram</field>
+        <field name="model">crm.lead</field>
+        <field name="inherit_id" ref="crm.crm_lead_view_form" />
+        <field name="arch" type="xml">
+            <xpath
+                expr="//group[@name='lead_partner']/field[@name='partner_id']"
+                position="attributes"
+            >
+                <attribute name="groups" />
+                <attribute name="invisible" />
+                <attribute name="string">Customer</attribute>
+            </xpath>
+            <xpath expr="//page[@name='extra']/group" position="inside">
+                <group string="Telegram" name="telegram_lead_info">
+                    <field name="telegram_chat_id" readonly="1" />
+                </group>
+            </xpath>
+            <xpath expr="//page[@name='lead']/group" position="inside">
+                <group string="Telegram" name="telegram_opportunity_info">
+                    <field name="telegram_chat_id" readonly="1" />
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>
