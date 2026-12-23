@@ -58,7 +58,9 @@ class TelegramBot(models.Model):
     stale_days = fields.Integer(
         "Time until Telegram lead is stale",
         default=0,
-        help="Full days without an incoming Telegram message.",
+        help="How long a customer must be silent before their next message "
+        "triggers the thank-you message again. The same lead is kept. Set days "
+        "and hours to 0 to turn this off.",
     )
     stale_hours = fields.Integer(
         "Hours",
