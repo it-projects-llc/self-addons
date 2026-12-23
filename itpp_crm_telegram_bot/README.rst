@@ -10,9 +10,9 @@ Configuration
 * Install ``itpp_crm_telegram_bot`` with its CRM dependency.
 * As an administrator, open **CRM > Configuration > Telegram > Bots**.
 * Create a bot with its BotFather token, company, sales team, stale interval
-  in days and hours, and English/Russian welcome and thank-you messages. The
-  sales team must have **Leads** enabled; pipeline-only teams cannot be
-  selected. Shared teams or teams belonging to the bot's company are available.
+  in days and hours, thank-you delay in minutes, and English/Russian welcome
+  and thank-you messages. The sales team must have **Leads** enabled;
+  pipeline-only teams cannot be selected. Shared teams or teams belonging to the bot's company are available.
 * Set Odoo's ``web.base.url`` to its public HTTPS address. For multiple databases,
   configure ``dbfilter`` so this hostname selects exactly the intended database.
   Configure the reverse proxy and ``proxy_mode`` as appropriate for your server.
@@ -52,8 +52,9 @@ Workflow
    contact, is reused (including archived contacts). If several match, the
    oldest is selected. Otherwise a contact named
    ``First_name Last_name (TG id 123456789)`` is created.
-4. The thank-you message is sent three minutes after the first enquiry message,
-   unless an agent replies publicly from the lead chatter first. An agent reply
+4. The thank-you message is sent after the bot's **Delay before thank-you
+   message** (three minutes by default) from the first enquiry message, unless
+   an agent replies publicly from the lead chatter first. An agent reply
    cancels the pending automatic thank-you. Its language uses the most recently
    received client language. Later messages, including
    ``/start``, go to the same lead's chatter. Each ``/start`` also sends the
@@ -62,7 +63,7 @@ Workflow
    Enter full days and additional hours (0–23); for example, 1 day and 2 hours
    is a 50-hour threshold. When the gap between incoming messages exceeds this
    duration, the
-   first returning message schedules a thank-you for three minutes later.
+   first returning message schedules a thank-you after the same delay.
    The scheduler checks every minute. Follow-ups do not move the scheduled
    time or create a new lead. Set the interval to zero to disable it.
 5. Public chatter comments and their attachments are sent immediately while
@@ -88,9 +89,9 @@ Delivery and supported media
 ----------------------------
 
 The first enquiry message creates the lead immediately. The initial thank-you
-is scheduled for three minutes later, giving an agent a chance to reply from
-the lead chatter; a public reply cancels the pending automatic message. After a
-lead exists, Telegram messages are posted to its chatter during the webhook request, and
+is scheduled after the bot's configured delay in minutes, giving an agent a
+chance to reply from the lead chatter; a public reply cancels the pending
+automatic message. After a lead exists, Telegram messages are posted to its chatter during the webhook request, and
 public chatter replies and attachments are sent to Telegram as they are posted.
 Every ``/start`` still sends the current welcome immediately. Earlier queued
 messages in the same chat are processed first to preserve their order.
@@ -113,7 +114,11 @@ message. Telegram's send API provides no idempotency key. The application queues
 only one thank-you per conversation.
 
 Photos, documents, voice/audio, videos, video notes, animations and stickers are
-downloaded into Odoo attachments. Location and contact messages become readable
+downloaded into Odoo attachments. Voice messages keep Telegram's original
+OGG format. Stickers are converted to PNG images; animated and video stickers are
+shown as their still Telegram thumbnail. Telegram converts GIFs to silent MP4
+videos, and they are attached as that file. If a sticker cannot be converted, the
+original file is attached instead. Location and contact messages become readable
 text. Other message types receive a descriptive marker. Files exceeding the
 public Telegram API's 20 MB download limit are represented by a marker and
 caption; their binary content cannot be imported through this API. Outgoing

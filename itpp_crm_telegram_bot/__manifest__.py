@@ -1,7 +1,7 @@
 {
     "name": "CRM Telegram Bot",
     "summary": "Collect Telegram enquiries into CRM leads and reply from chatter",
-    "version": "15.0.1.0.14",
+    "version": "15.0.1.0.18",
     "category": "Sales/CRM",
     "author": "IT-Projects LLC",
     "website": "https://github.com/it-projects-llc/self-addons",
