@@ -1,10 +1,23 @@
 import json
 from datetime import timedelta
 from html import escape
+from os.path import splitext
 
 from odoo import _, fields, models
 
 from .telegram_bot import telegram_language
+from .telegram_media import sticker_to_png
+
+# Telegram names only some files. Give the others an extension that opens.
+DEFAULT_EXTENSIONS = {
+    "photo": ".jpg",
+    "voice": ".ogg",
+    "audio": ".mp3",
+    "video": ".mp4",
+    "video_note": ".mp4",
+    "sticker": ".webp",
+    "animation": ".mp4",
+}
 
 
 class TelegramConversation(models.Model):
@@ -95,7 +108,10 @@ class TelegramConversation(models.Model):
             inbox.create_date - previous.create_date
             > timedelta(days=self.bot_id.stale_days, hours=self.bot_id.stale_hours)
         ):
-            self.stale_thanks_due = inbox.create_date + timedelta(minutes=3)
+            self.stale_thanks_due = self._thanks_due(inbox)
+
+    def _thanks_due(self, inbox):
+        return inbox.create_date + timedelta(minutes=self.bot_id.thanks_delay_minutes)
 
     def _queue_stale_thanks(self):
         self.ensure_one()
@@ -104,6 +120,20 @@ class TelegramConversation(models.Model):
                 self.chat_id, self.bot_id["thanks_" + self.language]
             )
         self.stale_thanks_due = False
+
+    @staticmethod
+    def _media_source(kind, media):
+        """Return the downloadable file and its fallback name extension."""
+        if kind == "photo":
+            return media[-1], DEFAULT_EXTENSIONS[kind]
+        if kind == "sticker" and (media.get("is_animated") or media.get("is_video")):
+            # Animated stickers are Lottie or WebM files, which are not images.
+            # Telegram supplies a still image of them as the thumbnail.
+            thumbnail = media.get("thumbnail") or media.get("thumb")
+            if thumbnail:
+                return thumbnail, DEFAULT_EXTENSIONS[kind]
+            return media, ".tgs" if media.get("is_animated") else ".webm"
+        return media, DEFAULT_EXTENSIONS.get(kind, "")
 
     def _incoming_values(self, inbox):
         message = json.loads(inbox.payload)["message"]
@@ -122,9 +152,15 @@ class TelegramConversation(models.Model):
             media = message.get(kind)
             if not media:
                 continue
-            if kind == "photo":
-                media = media[-1]
-            name = media.get("file_name") or "%s_%s" % (kind, message["message_id"])
+            if kind == "document" and message.get("animation"):
+                # Telegram repeats a GIF as a document for older clients.
+                continue
+            media, extension = self._media_source(kind, media)
+            name = media.get("file_name") or "%s_%s%s" % (
+                kind,
+                message["message_id"],
+                extension,
+            )
             # The public Bot API cannot download files larger than 20 MB.
             if media.get("file_size", 0) > 20 * 1024 * 1024:
                 text += "\n[%s: %s; exceeds Telegram's 20 MB download limit]" % (
@@ -134,6 +170,9 @@ class TelegramConversation(models.Model):
                 continue
             content = self.bot_id._download(media["file_id"])
             if content is not None:
+                image = sticker_to_png(content) if kind == "sticker" else None
+                if image:
+                    name, content = splitext(name)[0] + ".png", image
                 attachments.append((name, content))
             else:
                 text += "\n[%s: %s; unavailable for download]" % (kind, name)
@@ -234,4 +273,4 @@ class TelegramConversation(models.Model):
         if current_inbox:
             # Give an agent a brief chance to respond before the automatic
             # acknowledgement, even though the lead is created immediately.
-            self.stale_thanks_due = current_inbox.create_date + timedelta(minutes=3)
+            self.stale_thanks_due = self._thanks_due(current_inbox)

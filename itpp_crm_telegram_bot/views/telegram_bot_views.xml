@@ -41,6 +41,11 @@
                             <field name="stale_hours" nolabel="1" />
                             <span>hours</span>
                         </div>
+                        <label for="thanks_delay_minutes" />
+                        <div class="o_row">
+                            <field name="thanks_delay_minutes" nolabel="1" />
+                            <span>minutes</span>
+                        </div>
                         <field
                             name="token"
                             password="True"
