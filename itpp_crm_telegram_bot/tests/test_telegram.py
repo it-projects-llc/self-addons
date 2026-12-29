@@ -1,10 +1,12 @@
 import base64
+import io
 import json
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 import requests
+from PIL import Image
 
 from odoo import fields
 from odoo.exceptions import AccessError, ValidationError
@@ -338,6 +340,97 @@ class TestTelegramBot(TransactionCase):
         )
         self.assertEqual(len(attachment), 1)
         self.assertEqual(base64.b64decode(attachment.datas), b"photo content")
+
+    def receive_media(self, conversation, content, **message):
+        """Receive one message; return its attachments and requested file ID."""
+        known = conversation.lead_id.message_ids
+        with patch.object(
+            type(self.bot), "_download", return_value=content
+        ) as download:
+            self.receive("", **message)
+        download.assert_called_once()
+        posted = conversation.lead_id.message_ids - known
+        return posted.attachment_ids, download.call_args.args[0]
+
+    def test_voice_is_attached_as_original_ogg(self):
+        attachment, file_id = self.receive_media(
+            self.start_collecting(),
+            b"OggS voice",
+            voice={"file_id": "voice", "mime_type": "audio/ogg", "duration": 2},
+        )
+        self.assertEqual(file_id, "voice")
+        self.assertEqual(len(attachment), 1)
+        self.assertRegex(attachment.name, r"^voice_\d+\.ogg$")
+        self.assertEqual(attachment.mimetype, "audio/ogg")
+        self.assertEqual(base64.b64decode(attachment.datas), b"OggS voice")
+
+    def test_unconvertible_sticker_keeps_original_file(self):
+        logger = "odoo.addons.itpp_crm_telegram_bot.models.telegram_media"
+        with self.assertLogs(logger, "WARNING"):
+            sticker, _file_id = self.receive_media(
+                self.start_collecting(), b"broken", sticker={"file_id": "sticker"}
+            )
+        self.assertRegex(sticker.name, r"^sticker_\d+\.webp$")
+        self.assertEqual(base64.b64decode(sticker.datas), b"broken")
+
+    def test_stickers_are_attached_as_png_images(self):
+        conversation = self.start_collecting()
+        output = io.BytesIO()
+        Image.new("RGBA", (64, 32), (255, 0, 0, 128)).save(output, format="WEBP")
+        webp = output.getvalue()
+        self.assertEqual(webp[8:12], b"WEBP")
+        for sticker, expected_file in (
+            ({"file_id": "static"}, "static"),
+            (
+                {"file_id": "a", "is_animated": True, "thumbnail": {"file_id": "at"}},
+                "at",
+            ),
+            ({"file_id": "v", "is_video": True, "thumb": {"file_id": "vt"}}, "vt"),
+        ):
+            attachment, file_id = self.receive_media(
+                conversation, webp, sticker=sticker
+            )
+            self.assertEqual(file_id, expected_file)
+            self.assertEqual(len(attachment), 1)
+            self.assertRegex(attachment.name, r"^sticker_\d+\.png$")
+            self.assertEqual(attachment.mimetype, "image/png")
+            with Image.open(io.BytesIO(base64.b64decode(attachment.datas))) as image:
+                self.assertEqual(image.format, "PNG")
+                self.assertEqual(image.size, (64, 32))
+                self.assertAlmostEqual(image.getpixel((5, 5))[3], 128, delta=2)
+
+    def test_gif_is_attached_once_as_file(self):
+        # Telegram sends both keys for every GIF.
+        media = {
+            "file_id": "gif",
+            "file_name": "funny.gif.mp4",
+            "mime_type": "video/mp4",
+        }
+        attachment, file_id = self.receive_media(
+            self.start_collecting(), b"mp4 content", animation=media, document=media
+        )
+        self.assertEqual(file_id, "gif")
+        self.assertEqual(len(attachment), 1)
+        self.assertEqual(attachment.name, "funny.gif.mp4")
+        self.assertEqual(base64.b64decode(attachment.datas), b"mp4 content")
+
+    def test_thank_you_delay_is_configurable(self):
+        self.assertEqual(self.bot.thanks_delay_minutes, 3)
+        self.bot.thanks_delay_minutes = 10
+        self.receive("/start")
+        inbox = self.receive("one")
+        conversation = inbox.conversation_id
+        due = inbox.create_date + timedelta(minutes=10)
+        self.assertEqual(conversation.stale_thanks_due, due)
+        self.assertTrue(conversation.lead_id)
+        thanks = [("bot_id", "=", self.bot.id), ("text", "ilike", "Thank you")]
+        with patch.object(type(self.bot), "_api", return_value={}):
+            for now, count in ((due - timedelta(seconds=1), 0), (due, 1)):
+                with patch.object(fields.Datetime, "now", return_value=now):
+                    self.Inbox._cron_process()
+                self.assertEqual(self.Outbox.search_count(thanks), count)
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            self.bot.thanks_delay_minutes = -1
 
     def test_pending_inbox_processing_retries_lead_creation(self):
         self.receive("/start")

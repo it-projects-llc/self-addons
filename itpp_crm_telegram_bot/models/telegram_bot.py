@@ -58,12 +58,21 @@ class TelegramBot(models.Model):
     stale_days = fields.Integer(
         "Time until Telegram lead is stale",
         default=0,
-        help="Full days without an incoming Telegram message.",
+        help="How long a customer must be silent before their next message "
+        "triggers the thank-you message again. The same lead is kept. Set days "
+        "and hours to 0 to turn this off.",
     )
     stale_hours = fields.Integer(
         "Hours",
         default=0,
         help="Additional hours without an incoming Telegram message (0–23).",
+    )
+    thanks_delay_minutes = fields.Integer(
+        "Delay before thank-you message",
+        default=3,
+        required=True,
+        help="Minutes an agent has to reply before the automatic thank-you is "
+        "sent. Zero sends it on the next scheduler run.",
     )
     welcome_en = fields.Html(
         required=True, default="<p>Hello! Please describe your request.</p>"
@@ -102,6 +111,7 @@ class TelegramBot(models.Model):
     @api.constrains(
         "stale_days",
         "stale_hours",
+        "thanks_delay_minutes",
         "welcome_en",
         "welcome_ru",
         "thanks_en",
@@ -115,6 +125,8 @@ class TelegramBot(models.Model):
                 raise ValidationError(
                     _("Stale interval hours must be between 0 and 23.")
                 )
+            if bot.thanks_delay_minutes < 0:
+                raise ValidationError(_("The thank-you delay cannot be negative."))
             for name in ("welcome_en", "welcome_ru", "thanks_en", "thanks_ru"):
                 if not html2plaintext(bot[name] or "").strip():
                     raise ValidationError(
